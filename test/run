@@ -4,14 +4,44 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 
 tmp=$(mktemp -d)
-trap 'rm -f "$tmp"/env/* "$tmp"/bin/* "$tmp"/body "$tmp"/code; rmdir "$tmp/env" "$tmp/bin" "$tmp"' EXIT
+trap 'rm -f "$tmp"/env/* "$tmp"/bin/* "$tmp"/*.*; rmdir "$tmp/env" "$tmp/bin" "$tmp"' EXIT
 mkdir "$tmp/env" "$tmp/bin"
 export FAKE_GITHUB=$tmp
+openssl genrsa -out "$tmp/key.pem" 2048 2> /dev/null
+openssl genrsa -out "$tmp/other_key.pem" 2048 2> /dev/null
+openssl rsa -in "$tmp/key.pem" -pubout -out "$tmp/public.pem" 2> /dev/null
+
+# Like GitHub, it takes the App's signed JWT for the first two requests, and only the resulting token for the statuses
 cat > "$tmp/bin/curl" <<'EOF'
 #!/usr/bin/env bash
-grep -q 'Authorization: Bearer secret-token' || exit 3
-[ "$(cat "$FAKE_GITHUB/code")" != "unreachable" ] || exit 7
-printf '%s\n%s' "$(cat "$FAKE_GITHUB/body")" "$(cat "$FAKE_GITHUB/code")"
+cd "$FAKE_GITHUB"
+bearer=$(sed -n 's/^header = "Authorization: Bearer \(.*\)"$/\1/p')
+answer() { printf '%s\n%s' "$2" "$1"; exit 0; }
+decode() { local s; s=$(tr -- '-_' '+/'); while [ $((${#s} % 4)) -ne 0 ]; do s+==; done; printf '%s' "$s" | openssl base64 -d -A; }
+
+check_jwt() {
+  printf '%s' "${bearer##*.}" | decode > signature.bin
+  printf '%s' "${bearer%.*}" | openssl dgst -sha256 -verify public.pem -signature signature.bin > /dev/null 2>&1 ||
+    answer 401 '{}'
+  payload=${bearer#*.}
+  printf '%s' "${payload%.*}" | decode |
+    jq -e '.iss == "12345" and .iat <= now and .exp > now and .exp - .iat <= 600' > /dev/null || answer 401 '{}'
+}
+
+[ ! -e unreachable.on ] || exit 7
+case "${!#}" in
+  https://api.github.com/repos/yipy-io/example/installation)
+    check_jwt
+    answer "$(cat installation.code)" '{"id": 678}' ;;
+  https://api.github.com/app/installations/678/access_tokens)
+    check_jwt
+    [[ "$*" == *'{"repositories":["example"],"permissions":{"statuses":"read"}}'* ]] || answer 400 '{}'
+    answer "$(cat token.code)" '{"token": "secret-token"}' ;;
+  "https://api.github.com/repos/yipy-io/example/commits/$SOURCE_VERSION/statuses?per_page=100")
+    [ "$bearer" = "secret-token" ] || answer 401 '{}'
+    answer "$(cat statuses.code)" "$(cat statuses.json)" ;;
+  *) answer 404 '{}' ;;
+esac
 EOF
 chmod +x "$tmp/bin/curl"
 export PATH="$tmp/bin:$PATH"
@@ -27,9 +57,11 @@ status() {
 
 # github <code> [<status>...], newest first
 github() {
-  echo "$1" > "$tmp/code"
+  echo 200 > "$tmp/installation.code"
+  echo 201 > "$tmp/token.code"
+  echo "$1" > "$tmp/statuses.code"
   shift
-  printf '%s\n' "$@" | jq -sc . > "$tmp/body"
+  printf '%s\n' "$@" | jq -sc . > "$tmp/statuses.json"
 }
 
 config() {
@@ -45,18 +77,21 @@ expect() {
   if [ "$result" != "$1" ] || [[ $output != *"$2"* ]]; then
     failures=$((failures + 1))
     printf 'FAILED: %s\n  expected: %s, saying "%s"\n  got: %s\n%s\n' "$3" "$1" "$2" "$result" "$output"
-  elif [[ $output == *secret-token* ]]; then
+  elif [[ $output == *secret-token* || $output == *"PRIVATE KEY"* ]]; then
     failures=$((failures + 1))
-    printf 'FAILED: %s\n  the output has the token in it\n' "$3"
+    printf 'FAILED: %s\n  the output has a secret in it\n' "$3"
   else
     echo "ok: $3"
   fi
 }
 
 export SOURCE_VERSION=0123456789abcdef0123456789abcdef01234567
-on=(REQUIRE_DEPLOY_APPROVAL=production DEPLOY_APPROVAL_REPOSITORY=yipy-io/example DEPLOY_APPROVAL_GITHUB_TOKEN=secret-token)
+require=REQUIRE_DEPLOY_APPROVAL=production
+repository=DEPLOY_APPROVAL_REPOSITORY=yipy-io/example
+app_id=DEPLOY_APPROVAL_GITHUB_APP_ID=12345
+app_key="DEPLOY_APPROVAL_GITHUB_APP_KEY=$(cat "$tmp/key.pem")"
 
-config "${on[@]}"
+config "$require" "$repository" "$app_id" "$app_key"
 github 200 "$(status deploy/production success 2)"
 expect allowed "2 minutes ago" "approved for this environment"
 
@@ -78,31 +113,43 @@ expect rejected 'status is "failure"' "approval withdrawn"
 github 200 "$(status deploy/production success 61)"
 expect rejected "61 minutes ago" "approval too old"
 
-github 401 "{}"
-expect rejected "probably expired" "expired token"
-
-github 403 "{}"
-expect rejected "isn't allowed to read" "token without permission"
-
-github 422 "{}"
+github 422
 expect rejected "doesn't have 0123456" "commit unknown to GitHub"
 
-github 500 "{}"
+github 500
 expect rejected "status 500" "GitHub error"
 
-echo unreachable > "$tmp/code"
-expect rejected "couldn't be reached" "GitHub down"
+github 200 "$(status deploy/production success 2)"
+echo 404 > "$tmp/installation.code"
+expect rejected "isn't installed on yipy-io/example" "App not installed on the repository"
 
 github 200 "$(status deploy/production success 2)"
+echo 422 > "$tmp/token.code"
+expect rejected "isn't allowed to read commit statuses" "App without the permission"
+
+github 200 "$(status deploy/production success 2)"
+touch "$tmp/unreachable.on"
+expect rejected "couldn't be reached" "GitHub down"
+rm -f "$tmp/unreachable.on"
+
 SOURCE_VERSION="" expect rejected "didn't say which commit" "no commit given"
 
-config "${on[0]}" "${on[2]}"
+config "$require" "$repository" "$app_id" "DEPLOY_APPROVAL_GITHUB_APP_KEY=$(cat "$tmp/other_key.pem")"
+expect rejected "refused the App's key" "another App's key"
+
+config "$require" "$repository" "$app_id" "DEPLOY_APPROVAL_GITHUB_APP_KEY=nonsense"
+expect rejected "isn't a private key" "broken key"
+
+config "$require" "$app_id" "$app_key"
 expect rejected "DEPLOY_APPROVAL_REPOSITORY" "repository not set"
 
-config "${on[0]}" "${on[1]}"
-expect rejected "DEPLOY_APPROVAL_GITHUB_TOKEN" "token not set"
+config "$require" "$repository" "$app_key"
+expect rejected "DEPLOY_APPROVAL_GITHUB_APP_ID" "App ID not set"
 
-config "${on[1]}" "${on[2]}"
+config "$require" "$repository" "$app_id"
+expect rejected "DEPLOY_APPROVAL_GITHUB_APP_KEY" "App key not set"
+
+config "$repository" "$app_id" "$app_key"
 github 200
 expect allowed "Not checking" "check turned off"
 

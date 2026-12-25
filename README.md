@@ -14,13 +14,16 @@ It's a buildpack, rather than part of each app, so that a commit can't remove th
 
 ## Setup
 
+The buildpack reads GitHub as a GitHub App, which belongs to the organization instead of a person and has no token to renew. One App covers every repository. It needs one permission, read-only access to commit statuses, and no webhook. Install it on the app's repository.
+
 Set these config vars on the app:
 
-| Config var                     | Value                                                                                      |
-|--------------------------------|--------------------------------------------------------------------------------------------|
-| `DEPLOY_APPROVAL_REPOSITORY`   | The app's GitHub repository, e.g. `yipy-io/yipy2`                                          |
-| `DEPLOY_APPROVAL_GITHUB_TOKEN` | A fine-grained token for that repository, with read-only access to commit statuses         |
-| `REQUIRE_DEPLOY_APPROVAL`      | `staging` or `production`: the environment to check for. The check is off when it's not set |
+| Config var                       | Value                                                                                       |
+|----------------------------------|---------------------------------------------------------------------------------------------|
+| `DEPLOY_APPROVAL_REPOSITORY`     | The app's GitHub repository, e.g. `yipy-io/yipy2`                                           |
+| `DEPLOY_APPROVAL_GITHUB_APP_ID`  | The App ID, from the GitHub App's settings page                                             |
+| `DEPLOY_APPROVAL_GITHUB_APP_KEY` | The App's private key: the whole `.pem` file, with its line breaks                          |
+| `REQUIRE_DEPLOY_APPROVAL`        | `staging` or `production`: the environment to check for. The check is off when it's not set |
 
 Then add the buildpack in first place, so that a push is rejected before anything is built: `heroku buildpacks:add --index 1 https://github.com/yipy-io/heroku-buildpack-deploy-approval.git`
 
@@ -32,7 +35,9 @@ If a deploy can't wait for the workflow, or GitHub is down:
 2. Push to Heroku.
 3. Set `REQUIRE_DEPLOY_APPROVAL` back to what it was.
 
-When the token expires, every push is rejected with a message that says so. Make a new token and update `DEPLOY_APPROVAL_GITHUB_TOKEN`.
+## Replacing the key
+
+The private key doesn't expire. If it leaks, or was deleted, generate another one on the App's settings page, update `DEPLOY_APPROVAL_GITHUB_APP_KEY` on every app that uses it, and then delete the old one. Both work until then.
 
 ## What it doesn't stop
 
