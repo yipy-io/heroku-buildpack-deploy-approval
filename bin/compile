@@ -36,6 +36,35 @@ reject() {
   exit 1
 }
 
+base64url() {
+  openssl base64 -A | tr '+/' '-_' | tr -d '='
+}
+
+# Prints a JSON Web Token signed with the GitHub App's private key, which is how an App proves who it is. It starts a
+# minute ago in case the clocks differ, and GitHub accepts at most 10 minutes.
+app_jwt() {
+  local now unsigned signature
+  now=$(date +%s)
+  unsigned=$(printf '{"alg":"RS256","typ":"JWT"}' | base64url)
+  unsigned+=.$(jq -nj --arg iss "$app_id" --argjson now "$now" '{iss: $iss, iat: ($now - 60), exp: ($now + 300)} | tojson' |
+    base64url)
+  signature=$(printf '%s' "$unsigned" | openssl dgst -sha256 -sign <(printf '%s\n' "$app_key") -binary 2> /dev/null |
+    base64url) || return 1
+  echo "$unsigned.$signature"
+}
+
+# github <token> <path> [<curl option>...]
+# Leaves the answer in $code and $body. The token goes in through stdin so that it isn't in the process list. The status
+# code is on the last line of the response.
+github() {
+  local token=$1 path=$2 response
+  shift 2
+  response=$(curl --silent --show-error --max-time 20 --retry 3 --write-out '\n%{http_code}' --config - "$@" \
+    "$api_url/$path" <<< "header = \"Authorization: Bearer $token\"") || reject "GitHub couldn't be reached."
+  code=${response##*$'\n'}
+  body=${response%$'\n'*}
+}
+
 environment=$(config_var REQUIRE_DEPLOY_APPROVAL)
 if [ -z "$environment" ]; then
   say "Not checking for deploy approval: REQUIRE_DEPLOY_APPROVAL isn't set"
@@ -43,34 +72,49 @@ if [ -z "$environment" ]; then
 fi
 
 repository=$(config_var DEPLOY_APPROVAL_REPOSITORY)
-token=$(config_var DEPLOY_APPROVAL_GITHUB_TOKEN)
+app_id=$(config_var DEPLOY_APPROVAL_GITHUB_APP_ID)
+app_key=$(config_var DEPLOY_APPROVAL_GITHUB_APP_KEY)
 commit=${SOURCE_VERSION:-}
 
 [ -n "$repository" ] || reject "the DEPLOY_APPROVAL_REPOSITORY config var isn't set."
-[ -n "$token" ] || reject "the DEPLOY_APPROVAL_GITHUB_TOKEN config var isn't set."
+[ -n "$app_id" ] || reject "the DEPLOY_APPROVAL_GITHUB_APP_ID config var isn't set."
+[ -n "$app_key" ] || reject "the DEPLOY_APPROVAL_GITHUB_APP_KEY config var isn't set."
 [[ $commit =~ ^[0-9a-f]{40}$ ]] || reject "Heroku didn't say which commit this is (SOURCE_VERSION is \"$commit\")."
 
 say "Checking that ${commit:0:7} is approved for $environment"
 
-# The token goes in through stdin so that it isn't in the process list. The status code is on the last line.
-response=$(curl --silent --show-error --max-time 20 --retry 3 --write-out '\n%{http_code}' --config - \
-  "$api_url/repos/$repository/commits/$commit/statuses?per_page=100" <<< "header = \"Authorization: Bearer $token\"") ||
-  reject "GitHub couldn't be reached."
-code=${response##*$'\n'}
-statuses=${response%$'\n'*}
+# The App's key can't read statuses itself. It gets a token that lasts an hour, for this repository only.
+jwt=$(app_jwt) || reject "DEPLOY_APPROVAL_GITHUB_APP_KEY isn't a private key. It needs the whole .pem file, with its line breaks."
 
+github "$jwt" "repos/$repository/installation"
 case "$code" in
   200) ;;
-  401) reject "GitHub refused the token in DEPLOY_APPROVAL_GITHUB_TOKEN. It has probably expired." ;;
-  403) reject "the token in DEPLOY_APPROVAL_GITHUB_TOKEN isn't allowed to read commit statuses on $repository." ;;
-  404 | 422) reject "GitHub doesn't have ${commit:0:7} in $repository, or the token can't see that repository." ;;
-  *) reject "GitHub answered with status $code." ;;
+  401) reject "GitHub refused the App's key. DEPLOY_APPROVAL_GITHUB_APP_ID and DEPLOY_APPROVAL_GITHUB_APP_KEY don't match, or the key was deleted." ;;
+  404) reject "GitHub App $app_id isn't installed on $repository, or doesn't exist." ;;
+  *) reject "GitHub answered with status $code when asked for the App's installation." ;;
+esac
+installation=$(jq -er .id <<< "$body") || reject "GitHub's answer couldn't be read."
+
+github "$jwt" "app/installations/$installation/access_tokens" --request POST \
+  --data "$(jq -nc --arg name "${repository#*/}" '{repositories: [$name], permissions: {statuses: "read"}}')"
+case "$code" in
+  201) ;;
+  422) reject "GitHub App $app_id isn't allowed to read commit statuses on $repository." ;;
+  *) reject "GitHub answered with status $code when asked for a token." ;;
+esac
+token=$(jq -er .token <<< "$body") || reject "GitHub's answer couldn't be read."
+
+github "$token" "repos/$repository/commits/$commit/statuses?per_page=100"
+case "$code" in
+  200) ;;
+  404 | 422) reject "GitHub doesn't have ${commit:0:7} in $repository." ;;
+  *) reject "GitHub answered with status $code when asked for the commit's statuses." ;;
 esac
 
 # GitHub lists the newest first. Only the deploy workflow's own statuses count, since anyone with write access can add one.
 approval=$(jq -c --arg context "deploy/$environment" '
   map(select(.context == $context and .creator.login == "github-actions[bot]")) | first // empty
-  | {state, description, minutes: ((now - (.created_at | fromdateiso8601)) / 60 | floor)}' <<< "$statuses") ||
+  | {state, description, minutes: ((now - (.created_at | fromdateiso8601)) / 60 | floor)}' <<< "$body") ||
   reject "GitHub's answer couldn't be read."
 
 [ -n "$approval" ] || reject "${commit:0:7} isn't approved for $environment."
