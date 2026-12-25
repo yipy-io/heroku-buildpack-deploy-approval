@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+# Runs bin/compile with a fake curl that answers as GitHub would, and checks whether the build is let through.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+
+tmp=$(mktemp -d)
+trap 'rm -f "$tmp"/env/* "$tmp"/bin/* "$tmp"/body "$tmp"/code; rmdir "$tmp/env" "$tmp/bin" "$tmp"' EXIT
+mkdir "$tmp/env" "$tmp/bin"
+export FAKE_GITHUB=$tmp
+cat > "$tmp/bin/curl" <<'EOF'
+#!/usr/bin/env bash
+grep -q 'Authorization: Bearer secret-token' || exit 3
+[ "$(cat "$FAKE_GITHUB/code")" != "unreachable" ] || exit 7
+printf '%s\n%s' "$(cat "$FAKE_GITHUB/body")" "$(cat "$FAKE_GITHUB/code")"
+EOF
+chmod +x "$tmp/bin/curl"
+export PATH="$tmp/bin:$PATH"
+
+failures=0
+
+# status <context> <state> <minutes ago> [<creator>]
+status() {
+  jq -nc --arg context "$1" --arg state "$2" --argjson ago "$3" --arg creator "${4:-github-actions[bot]}" \
+    '{context: $context, state: $state, description: "Approved for someone", creator: {login: $creator},
+      created_at: (now - $ago * 60 | floor | todateiso8601)}'
+}
+
+# github <code> [<status>...], newest first
+github() {
+  echo "$1" > "$tmp/code"
+  shift
+  printf '%s\n' "$@" | jq -sc . > "$tmp/body"
+}
+
+config() {
+  rm -f "$tmp"/env/*
+  local pair
+  for pair in "$@"; do printf '%s' "${pair#*=}" > "$tmp/env/${pair%%=*}"; done
+}
+
+# expect <allowed|rejected> <text in the output> <name>
+expect() {
+  local output result=allowed
+  output=$(bin/compile "$tmp" "$tmp" "$tmp/env" 2>&1) || result=rejected
+  if [ "$result" != "$1" ] || [[ $output != *"$2"* ]]; then
+    failures=$((failures + 1))
+    printf 'FAILED: %s\n  expected: %s, saying "%s"\n  got: %s\n%s\n' "$3" "$1" "$2" "$result" "$output"
+  elif [[ $output == *secret-token* ]]; then
+    failures=$((failures + 1))
+    printf 'FAILED: %s\n  the output has the token in it\n' "$3"
+  else
+    echo "ok: $3"
+  fi
+}
+
+export SOURCE_VERSION=0123456789abcdef0123456789abcdef01234567
+on=(REQUIRE_DEPLOY_APPROVAL=production DEPLOY_APPROVAL_REPOSITORY=yipy-io/example DEPLOY_APPROVAL_GITHUB_TOKEN=secret-token)
+
+config "${on[@]}"
+github 200 "$(status deploy/production success 2)"
+expect allowed "2 minutes ago" "approved for this environment"
+
+github 200 "$(status lock/production pending 1)" "$(status deploy/production success 59)" "$(status deploy/production failure 90)"
+expect allowed "59 minutes ago" "the newest approval counts, among other statuses"
+
+github 200
+expect rejected "isn't approved for production" "no statuses"
+
+github 200 "$(status deploy/staging success 2)"
+expect rejected "isn't approved for production" "approved for another environment only"
+
+github 200 "$(status deploy/production success 2 someone)"
+expect rejected "isn't approved for production" "approved by a person"
+
+github 200 "$(status deploy/production failure 1)" "$(status deploy/production success 5)"
+expect rejected 'status is "failure"' "approval withdrawn"
+
+github 200 "$(status deploy/production success 61)"
+expect rejected "61 minutes ago" "approval too old"
+
+github 401 "{}"
+expect rejected "probably expired" "expired token"
+
+github 403 "{}"
+expect rejected "isn't allowed to read" "token without permission"
+
+github 422 "{}"
+expect rejected "doesn't have 0123456" "commit unknown to GitHub"
+
+github 500 "{}"
+expect rejected "status 500" "GitHub error"
+
+echo unreachable > "$tmp/code"
+expect rejected "couldn't be reached" "GitHub down"
+
+github 200 "$(status deploy/production success 2)"
+SOURCE_VERSION="" expect rejected "didn't say which commit" "no commit given"
+
+config "${on[0]}" "${on[2]}"
+expect rejected "DEPLOY_APPROVAL_REPOSITORY" "repository not set"
+
+config "${on[0]}" "${on[1]}"
+expect rejected "DEPLOY_APPROVAL_GITHUB_TOKEN" "token not set"
+
+config "${on[1]}" "${on[2]}"
+github 200
+expect allowed "Not checking" "check turned off"
+
+config
+expect allowed "Not checking" "nothing set up"
+
+[ "$failures" -eq 0 ] || { echo "$failures failed"; exit 1; }
+echo "All passed"

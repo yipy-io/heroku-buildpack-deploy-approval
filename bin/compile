@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# Fails the build unless GitHub says that the commit being built was approved for this app's environment. A failed build
+# rejects the push, and the app keeps running what it had. See README.md.
+#
+#   bin/compile <build dir> <cache dir> <env dir>
+#
+# Heroku puts each of the app's config vars in a file in the env dir, and sets SOURCE_VERSION to the commit being built.
+set -euo pipefail
+
+env_dir=${3:-}
+api_url="https://api.github.com"
+
+# The workflow approves a commit right before pushing it, after checks that depend on what production was running then.
+# An older approval may no longer hold.
+max_age_minutes=60
+
+config_var() {
+  if [ -n "$env_dir" ] && [ -f "$env_dir/$1" ]; then cat "$env_dir/$1"; fi
+}
+
+say() {
+  echo "-----> $1"
+}
+
+reject() {
+  {
+    echo
+    echo " !     Deploy rejected: $1"
+    echo " !"
+    echo " !     Deploy with the workflow on GitHub instead of pushing to Heroku."
+    echo " !"
+    echo " !     In an emergency, or if GitHub is down, unset the REQUIRE_DEPLOY_APPROVAL config var on this app, push again,"
+    echo " !     and set it back to \"${environment:-staging or production}\" afterwards."
+    echo
+  } >&2
+  exit 1
+}
+
+environment=$(config_var REQUIRE_DEPLOY_APPROVAL)
+if [ -z "$environment" ]; then
+  say "Not checking for deploy approval: REQUIRE_DEPLOY_APPROVAL isn't set"
+  exit 0
+fi
+
+repository=$(config_var DEPLOY_APPROVAL_REPOSITORY)
+token=$(config_var DEPLOY_APPROVAL_GITHUB_TOKEN)
+commit=${SOURCE_VERSION:-}
+
+[ -n "$repository" ] || reject "the DEPLOY_APPROVAL_REPOSITORY config var isn't set."
+[ -n "$token" ] || reject "the DEPLOY_APPROVAL_GITHUB_TOKEN config var isn't set."
+[[ $commit =~ ^[0-9a-f]{40}$ ]] || reject "Heroku didn't say which commit this is (SOURCE_VERSION is \"$commit\")."
+
+say "Checking that ${commit:0:7} is approved for $environment"
+
+# The token goes in through stdin so that it isn't in the process list. The status code is on the last line.
+response=$(curl --silent --show-error --max-time 20 --retry 3 --write-out '\n%{http_code}' --config - \
+  "$api_url/repos/$repository/commits/$commit/statuses?per_page=100" <<< "header = \"Authorization: Bearer $token\"") ||
+  reject "GitHub couldn't be reached."
+code=${response##*$'\n'}
+statuses=${response%$'\n'*}
+
+case "$code" in
+  200) ;;
+  401) reject "GitHub refused the token in DEPLOY_APPROVAL_GITHUB_TOKEN. It has probably expired." ;;
+  403) reject "the token in DEPLOY_APPROVAL_GITHUB_TOKEN isn't allowed to read commit statuses on $repository." ;;
+  404 | 422) reject "GitHub doesn't have ${commit:0:7} in $repository, or the token can't see that repository." ;;
+  *) reject "GitHub answered with status $code." ;;
+esac
+
+# GitHub lists the newest first. Only the deploy workflow's own statuses count, since anyone with write access can add one.
+approval=$(jq -c --arg context "deploy/$environment" '
+  map(select(.context == $context and .creator.login == "github-actions[bot]")) | first // empty
+  | {state, description, minutes: ((now - (.created_at | fromdateiso8601)) / 60 | floor)}' <<< "$statuses") ||
+  reject "GitHub's answer couldn't be read."
+
+[ -n "$approval" ] || reject "${commit:0:7} isn't approved for $environment."
+state=$(jq -r .state <<< "$approval")
+minutes=$(jq -r .minutes <<< "$approval")
+[ "$state" = "success" ] || reject "${commit:0:7} isn't approved for $environment (its status is \"$state\")."
+[ "$minutes" -le "$max_age_minutes" ] ||
+  reject "${commit:0:7} was approved $minutes minutes ago, and an approval lasts $max_age_minutes."
+
+echo "       $(jq -r '.description // "Approved"' <<< "$approval"), $minutes minutes ago"

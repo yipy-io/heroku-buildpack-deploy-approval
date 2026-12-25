@@ -1,0 +1,43 @@
+# heroku-buildpack-deploy-approval
+
+Rejects a push to Heroku unless a GitHub workflow approved the commit first, so that a deploy can't skip the workflow's checks.
+
+Our deploy workflows set a commit status, `deploy/staging` or `deploy/production`, right before they push to Heroku. During the build, this buildpack asks GitHub for that status. The build fails unless the latest one:
+
+- is `success`
+- was set by `github-actions[bot]`
+- is less than an hour old
+
+A failed build rejects the push, and the app keeps running what it had. Rollbacks and config var changes don't build, so they're never blocked.
+
+It's a buildpack, rather than part of each app, so that a commit can't remove the check that it has to pass.
+
+## Setup
+
+Set these config vars on the app:
+
+| Config var                     | Value                                                                                      |
+|--------------------------------|--------------------------------------------------------------------------------------------|
+| `DEPLOY_APPROVAL_REPOSITORY`   | The app's GitHub repository, e.g. `yipy-io/yipy2`                                          |
+| `DEPLOY_APPROVAL_GITHUB_TOKEN` | A fine-grained token for that repository, with read-only access to commit statuses         |
+| `REQUIRE_DEPLOY_APPROVAL`      | `staging` or `production`: the environment to check for. The check is off when it's not set |
+
+Then add the buildpack in first place, so that a push is rejected before anything is built: `heroku buildpacks:add --index 1 https://github.com/yipy-io/heroku-buildpack-deploy-approval.git`
+
+## Emergencies
+
+If a deploy can't wait for the workflow, or GitHub is down:
+
+1. Unset `REQUIRE_DEPLOY_APPROVAL` on the app. Heroku's activity log records who did it.
+2. Push to Heroku.
+3. Set `REQUIRE_DEPLOY_APPROVAL` back to what it was.
+
+When the token expires, every push is rejected with a message that says so. Make a new token and update `DEPLOY_APPROVAL_GITHUB_TOKEN`.
+
+## What it doesn't stop
+
+It keeps people from skipping the workflow by accident or out of habit. Someone who can change the app's config vars or buildpacks can turn it off, and Heroku's Builds API lets its caller say which commit they're building. Limit who has access to the app.
+
+## Tests
+
+`test/run` runs the buildpack against a fake GitHub.
