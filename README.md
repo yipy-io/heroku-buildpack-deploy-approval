@@ -20,10 +20,10 @@ Set these config vars on the app:
 
 | Config var                       | Value                                                                                       |
 |----------------------------------|---------------------------------------------------------------------------------------------|
-| `DEPLOY_APPROVAL_REPOSITORY`     | The app's GitHub repository, e.g. `yipy-io/yipy2`                                           |
 | `DEPLOY_APPROVAL_GITHUB_APP_ID`  | The App ID, from the GitHub App's settings page                                             |
 | `DEPLOY_APPROVAL_GITHUB_APP_KEY` | The App's private key: the whole `.pem` file, with its line breaks                          |
-| `REQUIRE_DEPLOY_APPROVAL`        | `staging` or `production`: the environment to check for. The check is off when it's not set |
+| `DEPLOY_APPROVAL_REPOSITORY`     | The app's GitHub repository, e.g. `yipy-io/yipy2`                                           |
+| `DEPLOY_APPROVAL_REQUIRED`       | `staging` or `production`: the environment to check for. The check is off when it's not set |
 
 Then add the buildpack in first place, so that a push is rejected before anything is built: `heroku buildpacks:add --index 1 https://github.com/yipy-io/heroku-buildpack-deploy-approval.git`
 
@@ -31,9 +31,9 @@ Then add the buildpack in first place, so that a push is rejected before anythin
 
 If a deploy can't wait for the workflow, or GitHub is down:
 
-1. Unset `REQUIRE_DEPLOY_APPROVAL` on the app. Heroku's activity log records who did it.
+1. Unset `DEPLOY_APPROVAL_REQUIRED` on the app. Heroku's activity log records who did it.
 2. Push to Heroku.
-3. Set `REQUIRE_DEPLOY_APPROVAL` back to what it was.
+3. Set `DEPLOY_APPROVAL_REQUIRED` back to what it was.
 
 ## Replacing the key
 
