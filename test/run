@@ -86,7 +86,7 @@ expect() {
 }
 
 export SOURCE_VERSION=0123456789abcdef0123456789abcdef01234567
-require=REQUIRE_DEPLOY_APPROVAL=production
+require=DEPLOY_APPROVAL_REQUIRED=production
 repository=DEPLOY_APPROVAL_REPOSITORY=yipy-io/example
 app_id=DEPLOY_APPROVAL_GITHUB_APP_ID=12345
 app_key="DEPLOY_APPROVAL_GITHUB_APP_KEY=$(cat "$tmp/key.pem")"

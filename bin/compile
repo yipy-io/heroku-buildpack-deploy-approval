@@ -29,7 +29,7 @@ reject() {
     echo " !"
     echo " !     Deploy with the workflow on GitHub instead of pushing to Heroku."
     echo " !"
-    echo " !     In an emergency, or if GitHub is down, unset the REQUIRE_DEPLOY_APPROVAL config var on this app, push again,"
+    echo " !     In an emergency, or if GitHub is down, unset the DEPLOY_APPROVAL_REQUIRED config var on this app, push again,"
     echo " !     and set it back to \"${environment:-staging or production}\" afterwards."
     echo
   } >&2
@@ -65,9 +65,9 @@ github() {
   body=${response%$'\n'*}
 }
 
-environment=$(config_var REQUIRE_DEPLOY_APPROVAL)
+environment=$(config_var DEPLOY_APPROVAL_REQUIRED)
 if [ -z "$environment" ]; then
-  say "Not checking for deploy approval: REQUIRE_DEPLOY_APPROVAL isn't set"
+  say "Not checking for deploy approval: DEPLOY_APPROVAL_REQUIRED isn't set"
   exit 0
 fi
 
