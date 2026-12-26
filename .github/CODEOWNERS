@@ -1,0 +1,6 @@
+# The branch rules on main require an approval from someone on this team before a pull request can merge. Heroku runs
+# whatever is on main during our builds, so a change here can change or stop every app's deploys.
+#
+# The team needs write access to this repository. Without it GitHub ignores this line, and an approval from anyone with
+# write access is enough to merge.
+* @yipy-io/code-owners
