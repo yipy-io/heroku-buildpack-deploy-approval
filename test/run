@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs bin/compile with a fake curl that answers as GitHub would, and checks whether the build is let through.
 set -uo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/.." || exit 1
 
 tmp=$(mktemp -d)
 trap 'rm -f "$tmp"/env/* "$tmp"/bin/* "$tmp"/*.*; rmdir "$tmp/env" "$tmp/bin" "$tmp"' EXIT
