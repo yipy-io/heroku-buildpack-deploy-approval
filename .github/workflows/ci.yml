@@ -1,0 +1,62 @@
+# This repository is public, so anyone can open a pull request. Their code only ever runs here, with a read-only token
+# and no secrets. Never add a secret to this repository. Never use the pull_request_target trigger either: it would run
+# their code with our permissions and secrets.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Notes to come back to something later don't belong on main.
+  review-markers:
+    name: Review markers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: yipy-io/public-actions/review-markers@cb93815ccbe6500ae6fc522c951c8f61afbb472c # v1.1.0
+        with:
+          pattern: "[T]ODO|[F]IXME"
+
+  shellcheck:
+    name: ShellCheck
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Comes with the runner. Every file that starts with a shell shebang gets checked, whatever its name.
+      - run: git grep -lIE '^#!.*(bash|/sh|env sh)' -- . | xargs shellcheck
+
+  gitleaks:
+    name: gitleaks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # gitleaks scans every commit
+          persist-credentials: false
+      - uses: yipy-io/public-actions/gitleaks@cb93815ccbe6500ae6fc522c951c8f61afbb472c # v1.1.0
+
+  test:
+    name: Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: test/run

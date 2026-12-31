@@ -1,0 +1,18 @@
+# Monthly updates for the actions used here, which are pinned to commit SHAs with a version comment. The cooldown only
+# proposes releases that are at least 30 days old, so a compromised or broken one is likely to be caught first. Our own
+# actions don't wait, because we've already reviewed them.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+      time: "06:00"
+      timezone: America/Denver
+    cooldown:
+      default-days: 30
+      exclude: ["yipy-io/*"]
+    groups:
+      actions-minor-and-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]

@@ -43,6 +43,8 @@ The private key doesn't expire. If it leaks, or was deleted, generate another on
 
 It keeps people from skipping the workflow by accident or out of habit. Someone who can change the app's config vars or buildpacks can turn it off, and Heroku's Builds API lets its caller say which commit they're building. Limit who has access to the app.
 
+Someone with write access to the app's GitHub repository can approve any commit in it, by running a workflow of their own that sets the status. To deploy it, they'd also need a Heroku key that can push to the app. Keep the deploy workflow's key in a GitHub environment that only allows runs from `main`, because a workflow on any branch can read an ordinary repository secret.
+
 ## Tests
 
 `test/run` runs the buildpack against a fake GitHub.
